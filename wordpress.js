@@ -250,6 +250,12 @@ async function upload(task, { publish = false } = {}) {
     excerpt: cutMeta(seo.metaDescription),
     slug: slugify(seo.slug || seo.seoTitle || title),
     status: publish ? 'publish' : 'draft',
+    // Kolom Yoast SEO; diterima WordPress hanya bila mu-plugin workstation-yoast.php terpasang
+    meta: {
+      _yoast_wpseo_title: seo.seoTitle,
+      _yoast_wpseo_metadesc: cutMeta(seo.metaDescription),
+      _yoast_wpseo_focuskw: seo.focusKeyword,
+    },
   };
   const tagNames = seo.tags.split(',').map((t) => t.trim()).filter(Boolean);
   if (tagNames.length) post.tags = await terms('tags', tagNames);
