@@ -1,3 +1,9 @@
 node_modules/
 .env
+.env.*
+!.env.example
 SPEC.md
+*.db
+*.db-wal
+*.db-shm
+output/
