@@ -50,6 +50,9 @@ for (const [name, type] of [
 db.exec("UPDATE tasks SET tema_direktur=brief WHERE tema_direktur IS NULL AND brief IS NOT NULL");
 db.exec("UPDATE tasks SET isi_artikel=result WHERE isi_artikel IS NULL AND result IS NOT NULL");
 
+// Tugas yang masih 'running' saat server mulai = terhenti karena restart
+db.exec("UPDATE tasks SET status=CASE WHEN isi_artikel IS NULL THEN 'error' ELSE 'done' END, error='Terhenti karena server di-restart' WHERE status='running'");
+
 // Ruang: director | meeting | work
 const seed = [
   ['Direktur', 'Direktur (meja eksekutif)', 'claude-opus-5-5', 'idle', 'director'],

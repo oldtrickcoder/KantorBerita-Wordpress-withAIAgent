@@ -262,11 +262,26 @@ function create() {
     const tag = this.add.text(0, 18, name, { fontFamily: 'Courier New', fontSize: '8px', color: '#fff' }).setOrigin(0.5, 0);
     c.add([bubble, tag]);
     c.setDepth(10);
-    sprites[name] = { c, g: body, arms, bubble, tx: null, moving: false };
+    sprites[name] = { name, cheer: 0, c, g: body, arms, bubble, tx: null, moving: false };
   }
 }
 
-function update(t) {
+// Perayaan: kedua tangan terangkat, lompat-lompat, dan konfeti
+const CHEER_MS = 3500;
+const CONFETTI = [0xff5c5c, 0xffd93d, 0x5cff7a, 0x5cc8ff, 0xd98cff];
+function drawCheer(g, name, t) {
+  const sleeve = { Direktur: 0x23232e, Jurnalis: 0x3f7fd1, 'Project Manager': 0xf2f2f2 }[name];
+  const wave = Math.sin(t / 90) > 0 ? 1 : 0;
+  g.fillStyle(sleeve).fillRect(-11, -12, 4, 10).fillRect(7, -12, 4, 10);
+  g.fillStyle(0xf1c27d).fillRect(-11 - wave, -16, 4, 4).fillRect(7 + wave, -16, 4, 4);
+  for (let i = 0; i < 14; i++) {
+    const x = ((i * 37) % 44) - 22 + Math.sin(t / 200 + i) * 3;
+    const y = -34 + ((t / 25 + i * 13) % 46);
+    g.fillStyle(CONFETTI[i % CONFETTI.length]).fillRect(x, y, 2, 2);
+  }
+}
+
+function update(t, delta) {
   for (const s of Object.values(sprites)) {
     let moving = false;
     if (s.tx) {
@@ -277,12 +292,16 @@ function update(t) {
         s.c.y += (dy / d) * Math.min(1.4, d);
       }
     }
+    const cheering = !moving && s.cheer > 0;   // dirayakan setelah sampai di tujuan
+    if (cheering) s.cheer -= delta;
     // animasi halus: goyang saat jalan, naik-turun tipis saat mengetik, napas saat diam
     if (moving) { s.g.y = Math.abs(Math.sin(t / 90)) * -2; s.g.rotation = Math.sin(t / 90) * 0.06; }
+    else if (cheering) { s.g.y = -Math.abs(Math.sin(t / 130)) * 6; s.g.rotation = 0; }
     else if (s.status === 'working') { s.g.y = Math.sin(t / 140) * 0.6; s.g.rotation = 0; }
     else { s.g.y = Math.sin(t / 600) * 0.4; s.g.rotation = 0; }
     s.arms.clear();
-    if (!moving && s.status === 'working') {
+    if (cheering) drawCheer(s.arms, s.name, t);
+    else if (!moving && s.status === 'working') {
       const k = Math.sin(t / 70) > 0 ? 1 : 0;
       s.arms.fillStyle(0xf1c27d).fillRect(-7, 6 - k * 2, 4, 3).fillRect(3, 4 + k * 2, 4, 3);
     }
@@ -299,13 +318,17 @@ function update(t) {
 
 const ICON = { idle: '...', working: '⚙', discussing: '💬' };
 function applyState(state) {
+  const failed = state.logs.slice(0, 6).some(l => l.message.includes('gagal:'));
+  const teamDone = busy && !state.busy && !failed;   // seluruh tugas beres: rayakan bareng
   for (const a of state.agents) {
     const s = sprites[a.name]; if (!s) continue;
     const spot = SPOTS[a.name];
     const target = a.current_room === 'meeting' ? spot.meeting : spot.desk;
     s.tx = { x: target.x, y: target.y + (target === spot.desk ? 20 : 0) };
+    if (a.status === 'working') s.cheer = 0;
+    else if (!failed && (teamDone || s.status === 'working')) s.cheer = CHEER_MS;
     s.status = a.status; s.room = a.current_room;
-    s.bubble.setText((a.status === 'idle' ? '' : a.status.toUpperCase() + ': ') + a.task_summary.slice(0, 40));
+    s.bubble.setText(s.cheer > 0 ? 'SELESAI! 🎉' : (a.status === 'idle' ? '' : a.status.toUpperCase() + ': ') + a.task_summary.slice(0, 40));
   }
 }
 

@@ -1,6 +1,7 @@
 // Integrasi WordPress REST API (Basic Auth Application Password) + fallback file .md
 const fs = require('fs');
 const path = require('path');
+const { Marked } = require('marked');
 
 const OUT_DIR = path.join(__dirname, 'output');
 
@@ -44,35 +45,94 @@ function missingSeo(o) {
   return KEYS.filter(([k]) => !o[k] && k !== 'imageKeyword').map(([, l]) => l);
 }
 
-const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*(?!\s)(.+?)\*/g, '$1<em>$2</em>');
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 function articleTitle(md) {
   const m = /^#\s+(.+)$/m.exec(md || '');
   return m ? m[1].replace(/\*+/g, '').trim() : '';
 }
 
-// Markdown sederhana -> HTML (H1 dibuang karena dipakai sebagai judul post)
-function mdToHtml(md) {
-  const html = [];
-  let para = [], list = [];
-  const flush = () => {
-    if (para.length) html.push(`<p>${inline(para.join(' '))}</p>`);
-    if (list.length) html.push(`<ul>${list.map((i) => `<li>${inline(i)}</li>`).join('')}</ul>`);
-    para = []; list = [];
-  };
-  for (const raw of String(md).split('\n')) {
-    const line = raw.trim();
-    let m;
-    if (!line) flush();
-    else if (/^#\s+/.test(line)) flush();
-    else if ((m = /^(#{2,4})\s+(.+)$/.exec(line))) { flush(); html.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); }
-    else if ((m = /^[-*]\s+(.+)$/.exec(line))) { if (para.length) flush(); list.push(m[1]); }
-    else { if (list.length) flush(); para.push(line); }
-  }
-  flush();
-  return html.join('\n');
+// HTML mentah dari AI ditampilkan sebagai teks; link/gambar hanya http(s), mailto, atau relatif
+const safeUrl = (u) => !/^\s*[a-z][a-z0-9+.-]*:/i.test(u) || /^\s*(https?|mailto):/i.test(u);
+const md = new Marked({
+  gfm: true,
+  renderer: { html: ({ text }) => esc(text) },
+  walkTokens: (t) => { if ((t.type === 'link' || t.type === 'image') && !safeUrl(t.href)) t.href = '#'; },
+});
+
+const block = (name, html, attrs) => `<!-- wp:${name}${attrs ? ' ' + JSON.stringify(attrs) : ''} -->\n${html}\n<!-- /wp:${name} -->`;
+// Warna teks artikel (default hampir hitam, menimpa abu-abu bawaan tema). Ubah lewat WP_TEXT_COLOR di .env
+const textColor = () => (/^#[0-9a-f]{6}$/i.test(process.env.WP_TEXT_COLOR || '') ? process.env.WP_TEXT_COLOR : '#111111');
+const styled = () => ` style="color:${textColor()}"`;
+const colored = (attrs) => ({ ...attrs, style: { color: { text: textColor() } } });
+
+const inline = (tokens) => md.Parser.parseInline(tokens, md.defaults).trim();
+
+const paragraph = (html) => block('paragraph', `<p class="has-text-color"${styled()}>${html}</p>`, colored());
+
+function listBlock(list) {
+  const items = list.items.map((item) => {
+    let text = '', nested = '';
+    for (const t of item.tokens) {
+      if (t.type === 'list') nested += '\n' + listBlock(t);
+      else if (t.type !== 'space') text += (text ? '<br>' : '') + (t.tokens ? inline(t.tokens) : esc(t.text || ''));
+    }
+    return block('list-item', `<li class="has-text-color"${styled()}>${text}${nested}</li>`, colored());
+  }).join('\n\n');
+  const tag = list.ordered ? 'ol' : 'ul';
+  const start = list.ordered && list.start > 1 ? list.start : 0;
+  const attrs = colored(list.ordered ? { ordered: true, ...(start ? { start } : {}) } : {});
+  return block('list', `<${tag}${start ? ` start="${start}"` : ''} class="wp-block-list has-text-color"${styled()}>${items}</${tag}>`, attrs);
 }
+
+function toBlocks(tokens) {
+  return tokens.map((t) => {
+    switch (t.type) {
+      case 'space': case 'def': return '';
+      case 'heading': {
+        if (t.depth === 1) return ''; // H1 dipakai sebagai judul post
+        return block('heading', `<h${t.depth} class="wp-block-heading has-text-color"${styled()}>${inline(t.tokens)}</h${t.depth}>`, colored(t.depth === 2 ? {} : { level: t.depth }));
+      }
+      case 'paragraph': case 'text': return paragraph(t.tokens ? inline(t.tokens) : esc(t.text));
+      case 'list': return listBlock(t);
+      case 'blockquote': return block('quote', `<blockquote class="wp-block-quote">${toBlocks(t.tokens)}</blockquote>`);
+      case 'code': return block('code', `<pre class="wp-block-code"><code>${esc(t.text)}</code></pre>`);
+      case 'hr': return block('separator', '<hr class="wp-block-separator has-alpha-channel-opacity"/>');
+      case 'table': {
+        const row = (cells, tag) => `<tr>${cells.map((c) => `<${tag}>${inline(c.tokens)}</${tag}>`).join('')}</tr>`;
+        return block('table', `<figure class="wp-block-table"><table class="has-text-color has-fixed-layout"${styled()}><thead>${row(t.header, 'th')}</thead><tbody>${t.rows.map((r) => row(r, 'td')).join('')}</tbody></table></figure>`, colored());
+      }
+      default: return paragraph(esc(t.raw.trim()));
+    }
+  }).filter(Boolean).join('\n\n');
+}
+
+// Catatan untuk redaksi: dipisahkan dari artikel, hanya dikirim ke Telegram
+const NOTE = /^[\s>*_]*(catatan\s*(:|redaksi|metodologi|penting|editor\s*:)|\[\s*(untuk diisi|verifikasi|isi\b)|brief (ini )?(mengarahkan|meminta))/i;
+
+function splitNotes(text) {
+  const notes = [], kept = [];
+  for (const t of md.lexer(String(text || ''))) {
+    if ((t.type === 'paragraph' || t.type === 'blockquote') && NOTE.test(t.raw)) {
+      notes.push(t.raw.replace(/^\s*>\s?/gm, '').replace(/\*+/g, '').trim());
+      for (let i = kept.length - 1; i >= 0; i--) if (kept[i].type !== 'space') { kept[i].lostNote = true; break; }
+    } else kept.push(t);
+  }
+  // Subjudul yang isinya hanya catatan ikut dibuang
+  const body = kept.filter((t, i) => {
+    if (t.type !== 'heading' || !t.lostNote) return true;
+    const next = kept.slice(i + 1).find((x) => x.type !== 'space');
+    return !!next && !(next.type === 'heading' && next.depth <= t.depth);
+  });
+  return { article: body.map((t) => t.raw).join('').replace(/\n{3,}/g, '\n\n').trim(), notes };
+}
+
+// Markdown -> HTML blok Gutenberg
+const mdToHtml = (text) => {
+  const tokens = md.lexer(String(text || ''));
+  md.walkTokens(tokens, md.defaults.walkTokens);
+  return toBlocks(tokens);
+};
 
 async function wp(pathname, method = 'GET', body) {
   const base = process.env.WP_SITE_URL.replace(/\/+$/, '');
@@ -197,8 +257,8 @@ async function upload(task, { publish = false } = {}) {
   let media = task.featured_media_id ? { id: task.featured_media_id, url: task.featured_image_url, credit: task.featured_image_credit } : null;
   if (!media) media = await uploadFeaturedImage(task.image_keyword || seo.imageKeyword, post.slug);
   if (media && media.id) post.featured_media = media.id;
-  post.content = mdToHtml(task.isi_artikel)
-    + (media && media.credit ? `\n<p><small><em>Kredit gambar: ${esc(media.credit)}</em></small></p>` : '');
+  post.content = mdToHtml(splitNotes(task.isi_artikel).article)
+    + (media && media.credit ? '\n\n' + paragraph(`<small><em>Kredit gambar: ${esc(media.credit)}</em></small>`) : '');
   const r = await wp(task.wp_post_id ? `posts/${task.wp_post_id}` : 'posts', 'POST', post);
   return { id: r.id, url: r.link, media };
 }
@@ -209,8 +269,8 @@ function saveMarkdown(task) {
   const seo = parseSeo(task.seo_metadata);
   const file = path.join(OUT_DIR, `${String(task.id).padStart(3, '0')}-${slugify(seo.slug || articleTitle(task.isi_artikel)) || 'artikel'}.md`);
   const front = ['---', ...KEYS.map(([k, l]) => `${l}: ${JSON.stringify(seo[k])}`), '---', ''].join('\n');
-  fs.writeFileSync(file, `${front}\n${task.isi_artikel}\n\n<!--\nPaket SEO (PM)\n${task.seo_metadata}\n-->\n`);
+  fs.writeFileSync(file, `${front}\n${splitNotes(task.isi_artikel).article}\n\n<!--\nPaket SEO (PM)\n${task.seo_metadata}\n-->\n`);
   return file;
 }
 
-module.exports = { findImage, wpConfigured, upload, saveMarkdown, parseSeo, normalizeSeo, missingSeo, articleTitle, cutMeta };
+module.exports = { splitNotes, mdToHtml, findImage, wpConfigured, upload, saveMarkdown, parseSeo, normalizeSeo, missingSeo, articleTitle, cutMeta };

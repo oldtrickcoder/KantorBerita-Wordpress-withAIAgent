@@ -12,7 +12,9 @@ const PROMPTS = {
     'Kamu adalah Jurnalis. Tulis artikel mendalam dalam Markdown berdasarkan judul dan brief Direktur: ' +
     'satu judul (# Judul), subjudul H2 (##) dan H3 (###) dengan paragraf yang mengalir, serta minimal satu bagian "## Studi Kasus" berisi kasus nyata yang terdokumentasi. ' +
     'Panjang 1.000-1.500 kata. Langsung masuk ke inti: JANGAN pakai kalimat basa-basi pembuka maupun penutup (mis. "Dalam era digital ini...", "Demikianlah..."). ' +
-    'Jangan mengarang fakta, kutipan, atau angka; bila tidak yakin, tulis secara umum. Artikel harus selesai utuh. Keluarkan hanya artikelnya. Gunakan bahasa Indonesia.',
+    'Jangan mengarang fakta, kutipan, atau angka; bila tidak yakin, tulis secara umum. ' +
+    'Pesan untuk redaksi (data belum ada, perlu verifikasi, narasumber belum tersedia) JANGAN ditulis di badan artikel; tulis hanya sebagai paragraf terpisah yang diawali "> **Catatan redaksi:**". ' +
+    'Artikel harus selesai utuh. Keluarkan hanya artikelnya. Gunakan bahasa Indonesia.',
   'Project Manager':
     'Kamu adalah Project Manager redaksi. Baca artikel lalu susun paket SEO & metadata dengan format persis (satu baris per item, tanpa teks lain):\n' +
     'SEO Title: ... (maks 60 karakter)\nMeta Description: ... (maks 155 karakter)\nSlug URL: ... (huruf kecil, tanda hubung)\n' +
@@ -142,6 +144,14 @@ async function handoff(from, to, summary) {
   db.setAgent(from, 'idle', HOME.find((h) => h[0] === from)[1], 'Menunggu hasil');
 }
 
+// Kirim catatan redaksi ke Telegram (tidak ikut masuk artikel)
+function sendNotes(id, artikel) {
+  const { notes } = wpx.splitNotes(artikel);
+  if (!notes.length) return;
+  const text = `Catatan redaksi artikel #${id} (tidak dimasukkan ke artikel):\n\n${notes.map((n, i) => `${i + 1}. ${n}`).join('\n\n')}`;
+  return telegram.send('Direktur', text);
+}
+
 const notifyDone = (id, artikel, verb) => telegram.send('Direktur',
   `Judul: ${wpx.articleTitle(artikel) || '(tanpa judul)'}\nTugas #${id} - ${wordCount(artikel)} kata${verb ? ' (' + verb + ')' : ''}\n` +
   'Artikel penuh siap dibaca di Workstation desktop. Balas `/revisi <catatan>` atau `/publish`.');
@@ -171,6 +181,7 @@ async function run(id, command) {
   db.prepare("UPDATE tasks SET final_note=?, status='done' WHERE id=?").run(note, id);
   addLog('Direktur', note);
   await notifyDone(id, artikel);
+  await sendNotes(id, artikel);
   allIdle();
 }
 
@@ -196,6 +207,7 @@ async function publishTask(id, { publish = false } = {}) {
     return { mode: 'file', file };
   }
   const r = await wpx.upload(t, { publish });
+  await sendNotes(t.id, t.isi_artikel);
   db.prepare('UPDATE tasks SET wp_post_id=?, wp_post_url=?, featured_image_url=COALESCE(?, featured_image_url), featured_media_id=COALESCE(?, featured_media_id), featured_image_credit=COALESCE(?, featured_image_credit) WHERE id=?')
     .run(r.id, r.url, r.media ? r.media.url : null, r.media ? r.media.id : null, r.media ? r.media.credit : null, t.id);
   const label = publish ? 'DIPUBLIKASIKAN' : 'diunggah sebagai Draft';
@@ -233,6 +245,7 @@ async function revise(t, note) {
   db.prepare("UPDATE tasks SET final_note='Revisi selesai', status='done' WHERE id=?").run(t.id);
   addLog('Direktur', `Revisi #${t.id} selesai`);
   await notifyDone(t.id, artikel, 'revisi');
+  await sendNotes(t.id, artikel);
   allIdle();
 }
 
